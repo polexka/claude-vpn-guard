@@ -1,0 +1,18 @@
+# Claude VPN Kill Switch — pf anchor rules
+# Loaded only when VPN is disconnected. Unloaded when VPN reconnects.
+#
+# Blocks outbound TCP/UDP to Anthropic/Claude domains for ALL processes.
+# Combined with Application Firewall rules for Claude binaries.
+
+table <claude_domains> {
+  claude.ai
+  api.anthropic.com
+  api.claude.ai
+  anthropic.com
+  console.anthropic.com
+  statsigapi.anthropic.com
+  a-api.anthropic.com
+  api-iam.anthropic.com
+}
+
+block out quick log proto {tcp, udp} from any to <claude_domains>
