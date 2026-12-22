@@ -49,7 +49,7 @@ func profiles(_ listing: String) -> [Profile] {
 }
 
 func caption(_ active: [Profile]) -> String {
-    guard let first = active.first else { return "VPN отключён" }
+    guard let first = active.first else { return localized("VPN disconnected", "VPN отключён") }
     let short = first.name.count > 22 ? String(first.name.prefix(21)) + "…" : first.name
     return short + (active.count > 1 ? " +\(active.count - 1)" : "")
 }
@@ -62,6 +62,42 @@ struct VPNMonitor {
         defer { previous = active }
         return active.isEmpty || !previous.isSubset(of: active)
     }
+}
+
+func localized(_ en: String, _ ru: String, languages: [String] = Locale.preferredLanguages) -> String {
+    Bundle.preferredLocalizations(from: ["en", "ru"], forPreferences: languages).first == "ru" ? ru : en
+}
+
+final class GuardPanel: NSView {
+    init(active: [Profile], available: Bool, managed: Bool) {
+        let height = CGFloat(116 + 28 * max(1, active.count))
+        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: height))
+        func label(_ text: String, _ x: CGFloat, _ top: CGFloat, _ size: CGFloat, _ bold: Bool = false) {
+            let field = NSTextField(labelWithString: text)
+            field.font = .systemFont(ofSize: size, weight: bold ? .semibold : .regular)
+            field.textColor = bold ? .labelColor : .secondaryLabelColor
+            field.lineBreakMode = .byTruncatingTail
+            field.toolTip = text
+            field.frame = NSRect(x: x, y: height - top - 22, width: 304 - x, height: 22)
+            addSubview(field)
+        }
+        let icon = NSImageView(frame: NSRect(x: 15, y: height - 46, width: 30, height: 30))
+        icon.image = NSImage(systemSymbolName: active.isEmpty ? "exclamationmark.shield.fill" : "checkmark.shield.fill", accessibilityDescription: nil)
+        icon.symbolConfiguration = .init(pointSize: 24, weight: .medium)
+        icon.contentTintColor = active.isEmpty ? .systemOrange : .systemTeal
+        addSubview(icon)
+        label("Claude VPN Guard", 53, 12, 15, true)
+        label(localized("Protection on", "Защита включена"), 53, 32, 12)
+        if active.isEmpty {
+            label(available ? localized("VPN disconnected", "VPN отключён") : localized("VPN status unavailable", "Статус VPN неизвестен"), 16, 65, 14, true)
+        }
+        for (index, vpn) in active.enumerated() {
+            label(localized("Connected to ", "Подключено к ") + vpn.name, 16, 65 + CGFloat(index * 28), 14, true)
+        }
+        label(localized("Quits Claude if any VPN drops", "Закрытие при потере любого VPN"), 16, height - 48, 12)
+        label(managed ? localized("Starts at login", "Автозапуск при входе") : localized("Manual launch", "Запущено вручную"), 16, height - 30, 12)
+    }
+    required init?(coder: NSCoder) { return nil }
 }
 
 final class MenuGuard: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -77,7 +113,7 @@ final class MenuGuard: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         menu.delegate = self
         item.menu = menu
-        item.button?.title = "Проверка VPN…"
+        item.button?.title = localized("Checking VPN…", "Проверка VPN…")
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
         timer = t
         RunLoop.main.add(t, forMode: .common)
@@ -102,14 +138,14 @@ final class MenuGuard: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func render() {
         let active = entries.filter { $0.active }
-        let title = available ? caption(active) : "VPN неизвестен"
-        let detail = active.isEmpty ? title : "Подключено к " + active.map(\.name).joined(separator: ", ")
+        let title = available ? caption(active) : localized("VPN unknown", "VPN неизвестен")
+        let detail = active.isEmpty ? title : localized("Connected to ", "Подключено к ") + active.map(\.name).joined(separator: ", ")
         let symbol = active.isEmpty ? "exclamationmark.shield" : "checkmark.shield"
         guard let button = item.button else { return }
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: detail)
         button.imagePosition = .imageLeading
         button.title = " " + title
-        button.toolTip = detail + "\nЗащита Claude включена"
+        button.toolTip = detail + localized("\nProtection on", "\nЗащита Claude включена")
     }
 
     private func enforce(_ close: Bool) {
@@ -126,20 +162,13 @@ final class MenuGuard: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        func info(_ title: String) {
-            menu.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
-        }
-        info("Защита Claude включена")
-        info("Закрытие при отключении любого VPN")
-        menu.addItem(.separator())
-        let active = entries.filter { $0.active }
-        if active.isEmpty { info(available ? "VPN отключён" : "Нет профилей или ошибка проверки") }
-        for vpn in active { info("Подключено к \(vpn.name)") }
-        if CommandLine.arguments.contains("--managed") {
-            info("Автозапуск при входе включён")
-        } else {
+        let managed = CommandLine.arguments.contains("--managed")
+        let row = NSMenuItem()
+        row.view = GuardPanel(active: entries.filter { $0.active }, available: available, managed: managed)
+        menu.addItem(row)
+        if !managed {
             menu.addItem(.separator())
-            menu.addItem(withTitle: "Завершить VPN Guard", action: #selector(quit), keyEquivalent: "").target = self
+            menu.addItem(withTitle: localized("Quit VPN Guard", "Завершить VPN Guard"), action: #selector(quit), keyEquivalent: "").target = self
         }
     }
 
@@ -162,7 +191,7 @@ if args.count == 2 && args[1] == "--self-test" {
     let sample = profiles(row + "\n" + "* (Connected) \(UUID()) VPN (IKEv2) \"Тест VPN\" [VPN:IKEv2]")
     precondition(sample.count == 2 && sample[1].name == "Тест VPN")
     precondition(caption(sample) == "Work VPN +1")
-    precondition(caption([]) == "VPN отключён")
+    precondition(caption([]) == localized("VPN disconnected", "VPN отключён"))
     precondition(caption([sample[1]]) == "Тест VPN")
     precondition(profiles(row.replacingOccurrences(of: "Connected", with: "Disconnected")).first?.active == false)
     precondition(profiles("error").isEmpty)
@@ -179,7 +208,31 @@ if args.count == 2 && args[1] == "--self-test" {
     precondition(!monitor.shouldClose(sample))
     precondition(monitor.shouldClose([sample[0]]))
     precondition(monitor.shouldClose(profiles("error")))
-    print("30 checks passed")
+    precondition(localized("EN", "RU", languages: ["ru-RU"]) == "RU")
+    precondition(localized("EN", "RU", languages: ["en-US"]) == "EN")
+    precondition(localized("EN", "RU", languages: ["ja"]) == "EN")
+    print("33 checks passed")
+    exit(0)
+}
+
+if args.dropFirst().first == "--screenshots" {
+    _ = NSApplication.shared
+    for dark in [false, true] {
+        let demo = Profile(id: UUID(), name: "Alpine", active: true)
+        let view = GuardPanel(active: dark ? [] : [demo], available: true, managed: true)
+        view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let image = NSImage(size: view.frame.size)
+        image.lockFocus()
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            NSColor.windowBackgroundColor.setFill()
+            NSBezierPath(roundedRect: view.bounds, xRadius: 12, yRadius: 12).fill()
+            view.displayIgnoringOpacity(view.bounds, in: NSGraphicsContext.current!)
+        }
+        image.unlockFocus()
+        let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
+        let path = dark ? "docs/offline.png" : "docs/connected.png"
+        try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
+    }
     exit(0)
 }
 

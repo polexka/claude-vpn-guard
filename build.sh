@@ -8,6 +8,19 @@ if [[ -e "$app" || -L "$app" ]]; then
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp LICENSE "$app/Contents/Resources/"
+icons=$(mktemp -d)
+trap 'rm -rf "$icons"' EXIT
+setdir="$icons/Guard.iconset"
+mkdir "$setdir"
+for size in 16 32 128 256 512; do
+  for scale in 1 2; do
+    suffix=""
+    if [[ $scale == 2 ]]; then suffix="@2x"; fi
+    px=$((size * scale))
+    /usr/bin/sips -z "$px" "$px" docs/icon.png --out "$setdir/icon_${size}x${size}${suffix}.png" >/dev/null
+  done
+done
+/usr/bin/iconutil -c icns "$setdir" -o "$app/Contents/Resources/Guard.icns"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
@@ -16,8 +29,11 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>ClaudeVPNGuard</string>
   <key>CFBundleIdentifier</key><string>io.github.polexka.ClaudeVPNGuard</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.2.0</string>
-  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleShortVersionString</key><string>1.3.0</string>
+  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleIconFile</key><string>Guard.icns</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>ru</string></array>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
 </dict>

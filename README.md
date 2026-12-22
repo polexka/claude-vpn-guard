@@ -1,61 +1,59 @@
-# Claude VPN Guard · macOS
+<div align="center">
+  <img src="docs/icon.png" width="112" alt="">
+  <h1>Claude VPN Guard</h1>
+  <p>Quit Claude Desktop when a VPN disconnects.</p>
+  <img src="docs/badges.svg" alt="macOS 13+ · Swift · MIT">
+  <p><a href="README.ru.md">По-русски</a> · <a href="AUDIT.md">Security notes</a> · <a href="CHANGELOG.md">Release notes</a></p>
+  <img src="docs/connected.png" width="320" alt="Connected to the example VPN Alpine">
+  <img src="docs/offline.png" width="320" alt="VPN disconnected, protection on">
+</div>
 
-Приложение в строке меню закрывает Claude Desktop при потере любого активного VPN, даже если другой остаётся подключённым. Когда VPN нет или проверка не удалась, Claude закрывается и при повторном открытии. Защита действует с первого опроса. Сохраните работу перед запуском. Это **не сетевой фильтр**. До закрытия приложения возможна передача данных.
+Claude VPN Guard sits in the macOS menu bar. Click the shield to see active VPNs. The interface follows your preferred language, with English and Russian available. The panels above use a fictional profile.
 
-Основано на [Claude VPN Kill Switch от siawash1991](https://github.com/siawash1991/claude-vpn-killswitch/tree/9b67eda7746034f518ca3113540968a41ac404d9), © 2026 siawash1991, [MIT](LICENSE). В main монитор переписан на Swift. Ветка [upstream-macos](https://github.com/polexka/claude-vpn-killswitch-macos/tree/upstream-macos) содержит исходные файлы macOS для сравнения. Не запускайте её установщики без изучения [аудита](AUDIT.md).
+> **Save your work before starting.** The guard can force-quit Claude Desktop. It cannot block packets. Traffic may leave your Mac before Claude quits.
 
-## Строка меню · macOS 13 и новее
+## What triggers a quit?
 
-Для сборки нужны Xcode или Command Line Tools. Выполните в каталоге проекта от обычного пользователя. Закройте старый индикатор перед установкой.
+| What macOS reports | What happens |
+| --- | --- |
+| A VPN connects | Claude stays open. The guard never launches it. |
+| One of two active VPNs drops | The current Claude session closes. You can reopen it on the remaining VPN. |
+| No active VPN, or the status check fails | The guard requests a quit on every check, including after a relaunch. |
+| Claude ignores a quit request | On the next poll, the guard requests forced termination of the same instance, even if a VPN has reconnected. |
+
+The guard polls `scutil --nc list` about once a second. Only supported profiles visible there count. Short drops between polls, stale “Connected” states, split routing and changes to your public IP can go undetected. Claude Code and browser tabs are outside its scope.
+
+## Try it safely
+
+Build locally with Xcode or Command Line Tools on macOS 13 or later. No third-party packages, network probes or administrator privileges are required. The build runs offline tests without starting the monitor.
 
 ```sh
+git clone https://github.com/polexka/claude-vpn-guard.git
+cd claude-vpn-guard
 bash build.sh
-bash install.sh
+"Claude VPN Guard.app/Contents/MacOS/ClaudeVPNGuard" --check-any
 ```
 
-Установщик копирует приложение в ~/Applications и запускает пользовательский LaunchAgent с RunAtLoad и KeepAlive. После перезагрузки он запускается при входе в графический сеанс. Если нужен только разовый запуск, вместо установки откройте собранное приложение. Не запускайте вторую копию параллельно.
+Check with Claude closed. Expect a positive count when connected and zero when disconnected. If the count is wrong, do not install. The app uses a local ad hoc signature and has no Apple notarization.
 
-Щит показывает имя активного VPN. По нажатию виден список подключений. При потере одного из нескольких VPN уже запущенный Claude получает запрос на выход. Если он остался открыт, при следующей проверке последует принудительное завершение, даже если VPN уже восстановился. Несохранённые данные могут пропасть. При наличии другого VPN после закрытия можно открыть Claude заново.
+## Choose one launch mode
 
-Опрос scutil --nc list выполняется примерно каждую секунду. Поддерживаются видимые macOS профили VPN, PPP L2TP и IPSec. Короткий обрыв между опросами или сбой при сохранении статуса Connected можно пропустить. После входа до первого опроса есть промежуток без защиты. Имена профилей видны при демонстрации экрана. Программа не сохраняет их и не отправляет в сеть. Подпись локальная.
+- **One session** — open `Claude VPN Guard.app` and use **Quit VPN Guard** in its menu to stop.
+- **Every login** — close any manual copy and run `bash install.sh`. This installs to `~/Applications` and starts a user LaunchAgent immediately. macOS relaunches the guard if it exits. There is a gap before the first check at login.
 
-### Отключение автозапуска и удаление
+## Remove or update
+
+Stop the login service before moving its files to Trash. This ends protection.
 
 ```sh
 agent="$HOME/Library/LaunchAgents/io.github.polexka.ClaudeVPNGuard.plist"
 launchctl bootout "gui/$(id -u)" "$agent"
 ```
 
-После остановки переместите этот plist и ~/Applications/Claude VPN Guard.app в Корзину через Finder.
+Move the plist above and `~/Applications/Claude VPN Guard.app` to Trash. For upgrades, build in a fresh directory and install again. The installer refuses to overwrite an existing installation.
 
-## Проверка в Терминале без закрытия приложений
+## Privacy and credits
 
-Нужны macOS и Swift из Xcode или Command Line Tools. Из каталога main выполните
+VPN names appear in the menu bar and may be visible during screen sharing. The app keeps profile names and IDs in memory. It sends no telemetry. Redact network details from screenshots and reports.
 
-```sh
-swiftc Guard.swift -o claude-guard
-./claude-guard --self-test
-/usr/sbin/scutil --nc list
-```
-
-Скопируйте UUID нужной строки со звёздочкой и названием VPN. Для встроенного L2TP ищите PPP --> L2TP. Подставьте UUID в первую строку ниже.
-
-```sh
-VPN_ID='вставьте-UUID'
-./claude-guard --check "$VPN_ID"
-./claude-guard --dry-run "$VPN_ID"
-```
-
-Проверьте оба состояния при закрытом Claude. В подключённом состоянии должно появиться Connected, при отключении — Disconnected. Если результат неверный, не включайте закрытие. Для остановки нажмите Ctrl+C. Режим --check возвращает 0 только при Connected, 1 при отсутствии подтверждения и 64 при ошибке аргументов или запуске от root.
-
-## Отдельный режим Терминала для одного UUID
-
-Этот режим не меняет поведение приложения в строке меню. Сохраните работу. После проверки в том же окне Терминала выполните
-
-```sh
-./claude-guard --watch "$VPN_ID"
-```
-
-Без подтверждения VPN программа сразу попросит Claude Desktop завершиться, через секунду запросит принудительное завершение. Несохранённые данные могут пропасть. При повторном запуске Claude проверка повторяется. Автоматического открытия нет. Для остановки нажмите Ctrl+C. После выхода из Терминала или перезагрузки запустите монитор заново.
-
-Опрос примерно раз в секунду плюс время системной команды. Проверяется только выбранный UUID. Второй VPN не заменяет первый. Ошибка чтения, неизвестный формат, неверный или удалённый профиль также приводят к закрытию. Состояние macOS не доказывает исправность туннеля, маршрут IPv4/IPv6, DNS или внешний IP. Браузер и отдельный Claude Code не контролируются.
+Independent project, unaffiliated with Anthropic. Based on [Claude VPN Kill Switch](https://github.com/siawash1991/claude-vpn-killswitch/tree/9b67eda7746034f518ca3113540968a41ac404d9) by siawash1991, © 2026 siawash1991, [MIT](LICENSE). The upstream-macos branch preserves the original macOS files for review. Use main for installation.
