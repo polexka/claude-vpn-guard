@@ -1,5 +1,2 @@
+/claude-guard
 .DS_Store
-*.swp
-*.swo
-app/build/
-app/Resources/AppIcon.iconset/
