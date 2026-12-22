@@ -30,6 +30,146 @@ func listing() -> String? {
     return String(data: data, encoding: .utf8)
 }
 
+struct Profile: Equatable {
+    let id: UUID
+    let name: String
+    let active: Bool
+}
+
+func profiles(_ listing: String) -> [Profile] {
+    listing.split(separator: "\n").compactMap { line in
+        let fields = line.split(whereSeparator: { $0.isWhitespace })
+        guard fields.count >= 4, fields[0] == "*", let uuid = UUID(uuidString: String(fields[2])),
+              fields[3] == "VPN" || fields.last == "[PPP:L2TP]" || fields.last == "[IPSec]",
+              let start = line.firstIndex(of: "\""), let end = line.lastIndex(of: "\""), start < end
+        else { return nil }
+        let name = String(line[line.index(after: start)..<end])
+        return Profile(id: uuid, name: name.isEmpty ? "VPN" : name, active: fields[1] == "(Connected)")
+    }
+}
+
+func caption(_ active: [Profile]) -> String {
+    guard let first = active.first else { return "VPN отключён" }
+    let short = first.name.count > 22 ? String(first.name.prefix(21)) + "…" : first.name
+    return short + (active.count > 1 ? " +\(active.count - 1)" : "")
+}
+
+final class MenuGuard: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let menu = NSMenu()
+    private var entries = [Profile]()
+    private var selected: UUID?
+    private var armed = false
+    private var available = false
+    private var allowed = false
+    private var busy = false
+    private var pending: [NSRunningApplication] = []
+    private var timer: Timer?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        menu.delegate = self
+        item.menu = menu
+        item.button?.title = "Проверка VPN…"
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+        timer = t
+        RunLoop.main.add(t, forMode: .common)
+        refresh()
+    }
+
+    private func refresh() {
+        guard !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .utility).async {
+            let raw = listing()
+            DispatchQueue.main.async {
+                self.busy = false
+                self.entries = profiles(raw ?? "")
+                self.available = !self.entries.isEmpty
+                self.allowed = self.selected.map { id in
+                    self.entries.contains { $0.id == id && $0.active } && connected(raw ?? "", id)
+                } ?? false
+                self.render()
+                self.enforce()
+            }
+        }
+    }
+
+    private func render() {
+        let active = entries.filter { $0.active }
+        let title = available ? caption(active) : "VPN неизвестен"
+        let detail = active.isEmpty ? title : "Подключено к " + active.map(\.name).joined(separator: ", ")
+        let symbol = armed && !allowed ? "exclamationmark.shield" :
+            (active.isEmpty ? "shield.slash" : "checkmark.shield")
+        guard let button = item.button else { return }
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: detail)
+        button.imagePosition = .imageLeading
+        button.title = " " + title
+        button.toolTip = detail + (armed ? "\nЗакрытие Claude включено" : "\nТолько индикатор")
+    }
+
+    private func enforce() {
+        guard armed && !allowed else { pending = []; return }
+        for app in pending where !app.isTerminated { _ = app.forceTerminate() }
+        pending = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop")
+        for app in pending where !app.isTerminated { _ = app.terminate() }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func add(_ title: String, _ action: Selector? = nil, _ id: UUID? = nil) {
+            let row = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            row.target = self
+            row.representedObject = id
+            menu.addItem(row)
+        }
+        let active = entries.filter { $0.active }
+        if active.isEmpty { add(available ? "VPN отключён" : "Нет доступных профилей или ошибка проверки") }
+        for vpn in active { add("Подключено к \(vpn.name)") }
+        menu.addItem(.separator())
+        if armed {
+            add(allowed ? "Выбранный VPN подключён" : "Выбранный VPN недоступен")
+            add("Выключить закрытие Claude", #selector(toggle))
+        } else {
+            add("Только индикатор")
+            if allowed { add("Закрывать Claude при потере VPN…", #selector(toggle)) }
+            else { add("Для защиты выберите подключённый VPN") }
+        }
+        if !entries.isEmpty {
+            menu.addItem(.separator())
+            add("VPN для Claude")
+            for vpn in entries {
+                let duplicate = entries.filter { $0.name == vpn.name }.count > 1
+                let suffix = duplicate ? " · " + String(vpn.id.uuidString.prefix(6)) : ""
+                add(vpn.name + suffix + (vpn.active ? " · подключён" : ""), armed ? nil : #selector(choose(_:)), vpn.id)
+                menu.items.last?.state = vpn.id == selected ? .on : .off
+            }
+        }
+        menu.addItem(.separator())
+        add("Завершить VPN Guard", #selector(quit))
+    }
+
+    @objc private func choose(_ sender: NSMenuItem) {
+        guard !armed else { return }
+        selected = sender.representedObject as? UUID
+        allowed = false
+        refresh()
+    }
+
+    @objc private func toggle() {
+        if armed { armed = false; pending = []; render(); return }
+        guard allowed, let vpn = entries.first(where: { $0.id == selected }) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Закрывать Claude при потере «\(vpn.name)»?"
+        alert.informativeText = "При отключении или ошибке проверки Claude Desktop закроется, при необходимости принудительно. Несохранённые данные могут пропасть."
+        alert.addButton(withTitle: "Включить")
+        alert.addButton(withTitle: "Отмена")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn && allowed { armed = true; refresh() }
+    }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+}
+
 let args = CommandLine.arguments
 if args.count == 2 && args[1] == "--self-test" {
     let id = UUID()
@@ -43,7 +183,23 @@ if args.count == 2 && args[1] == "--self-test" {
                   row.replacingOccurrences(of: id.uuidString, with: UUID().uuidString)] {
         precondition(!connected(input, id))
     }
-    print("12 checks passed")
+    let sample = profiles(row + "\n" + "* (Connected) \(UUID()) VPN (IKEv2) \"Тест VPN\" [VPN:IKEv2]")
+    precondition(sample.count == 2 && sample[1].name == "Тест VPN")
+    precondition(caption(sample) == "Work VPN +1")
+    precondition(caption([]) == "VPN отключён")
+    precondition(caption([sample[1]]) == "Тест VPN")
+    precondition(profiles(row.replacingOccurrences(of: "Connected", with: "Disconnected")).first?.active == false)
+    precondition(profiles("error").isEmpty)
+    print("18 checks passed")
+    exit(0)
+}
+
+if (args.count == 1 || args.dropFirst().first == "--menu") && getuid() != 0 {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let delegate = MenuGuard()
+    app.delegate = delegate
+    withExtendedLifetime(delegate) { app.run() }
     exit(0)
 }
 
