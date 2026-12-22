@@ -54,14 +54,22 @@ func caption(_ active: [Profile]) -> String {
     return short + (active.count > 1 ? " +\(active.count - 1)" : "")
 }
 
+struct VPNMonitor {
+    private var previous = Set<UUID>()
+
+    mutating func shouldClose(_ entries: [Profile]) -> Bool {
+        let active = Set(entries.filter { $0.active }.map(\.id))
+        defer { previous = active }
+        return active.isEmpty || !previous.isSubset(of: active)
+    }
+}
+
 final class MenuGuard: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private var entries = [Profile]()
-    private var selected: UUID?
-    private var armed = false
+    private var monitor = VPNMonitor()
     private var available = false
-    private var allowed = false
     private var busy = false
     private var pending: [NSRunningApplication] = []
     private var timer: Timer?
@@ -85,11 +93,9 @@ final class MenuGuard: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.busy = false
                 self.entries = profiles(raw ?? "")
                 self.available = !self.entries.isEmpty
-                self.allowed = self.selected.map { id in
-                    self.entries.contains { $0.id == id && $0.active } && connected(raw ?? "", id)
-                } ?? false
+                let close = self.monitor.shouldClose(self.entries)
                 self.render()
-                self.enforce()
+                self.enforce(close)
             }
         }
     }
@@ -98,73 +104,43 @@ final class MenuGuard: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let active = entries.filter { $0.active }
         let title = available ? caption(active) : "VPN неизвестен"
         let detail = active.isEmpty ? title : "Подключено к " + active.map(\.name).joined(separator: ", ")
-        let symbol = armed && !allowed ? "exclamationmark.shield" :
-            (active.isEmpty ? "shield.slash" : "checkmark.shield")
+        let symbol = active.isEmpty ? "exclamationmark.shield" : "checkmark.shield"
         guard let button = item.button else { return }
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: detail)
         button.imagePosition = .imageLeading
         button.title = " " + title
-        button.toolTip = detail + (armed ? "\nЗакрытие Claude включено" : "\nТолько индикатор")
+        button.toolTip = detail + "\nЗащита Claude включена"
     }
 
-    private func enforce() {
-        guard armed && !allowed else { pending = []; return }
-        for app in pending where !app.isTerminated { _ = app.forceTerminate() }
-        pending = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop")
-        for app in pending where !app.isTerminated { _ = app.terminate() }
+    private func enforce(_ close: Bool) {
+        // Finish closing the original instances even if another VPN is still up.
+        pending = pending.filter { !$0.isTerminated }
+        for app in pending { _ = app.forceTerminate() }
+        guard close else { return }
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop")
+        for app in apps where !app.isTerminated && !pending.contains(app) {
+            pending.append(app)
+            _ = app.terminate()
+        }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        func add(_ title: String, _ action: Selector? = nil, _ id: UUID? = nil) {
-            let row = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            row.target = self
-            row.representedObject = id
-            menu.addItem(row)
+        func info(_ title: String) {
+            menu.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
         }
+        info("Защита Claude включена")
+        info("Закрытие при отключении любого VPN")
+        menu.addItem(.separator())
         let active = entries.filter { $0.active }
-        if active.isEmpty { add(available ? "VPN отключён" : "Нет доступных профилей или ошибка проверки") }
-        for vpn in active { add("Подключено к \(vpn.name)") }
-        menu.addItem(.separator())
-        if armed {
-            add(allowed ? "Выбранный VPN подключён" : "Выбранный VPN недоступен")
-            add("Выключить закрытие Claude", #selector(toggle))
+        if active.isEmpty { info(available ? "VPN отключён" : "Нет профилей или ошибка проверки") }
+        for vpn in active { info("Подключено к \(vpn.name)") }
+        if CommandLine.arguments.contains("--managed") {
+            info("Автозапуск при входе включён")
         } else {
-            add("Только индикатор")
-            if allowed { add("Закрывать Claude при потере VPN…", #selector(toggle)) }
-            else { add("Для защиты выберите подключённый VPN") }
-        }
-        if !entries.isEmpty {
             menu.addItem(.separator())
-            add("VPN для Claude")
-            for vpn in entries {
-                let duplicate = entries.filter { $0.name == vpn.name }.count > 1
-                let suffix = duplicate ? " · " + String(vpn.id.uuidString.prefix(6)) : ""
-                add(vpn.name + suffix + (vpn.active ? " · подключён" : ""), armed ? nil : #selector(choose(_:)), vpn.id)
-                menu.items.last?.state = vpn.id == selected ? .on : .off
-            }
+            menu.addItem(withTitle: "Завершить VPN Guard", action: #selector(quit), keyEquivalent: "").target = self
         }
-        menu.addItem(.separator())
-        add("Завершить VPN Guard", #selector(quit))
-    }
-
-    @objc private func choose(_ sender: NSMenuItem) {
-        guard !armed else { return }
-        selected = sender.representedObject as? UUID
-        allowed = false
-        refresh()
-    }
-
-    @objc private func toggle() {
-        if armed { armed = false; pending = []; render(); return }
-        guard allowed, let vpn = entries.first(where: { $0.id == selected }) else { return }
-        let alert = NSAlert()
-        alert.messageText = "Закрывать Claude при потере «\(vpn.name)»?"
-        alert.informativeText = "При отключении или ошибке проверки Claude Desktop закроется, при необходимости принудительно. Несохранённые данные могут пропасть."
-        alert.addButton(withTitle: "Включить")
-        alert.addButton(withTitle: "Отмена")
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn && allowed { armed = true; refresh() }
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
@@ -190,8 +166,27 @@ if args.count == 2 && args[1] == "--self-test" {
     precondition(caption([sample[1]]) == "Тест VPN")
     precondition(profiles(row.replacingOccurrences(of: "Connected", with: "Disconnected")).first?.active == false)
     precondition(profiles("error").isEmpty)
-    print("18 checks passed")
+    var monitor = VPNMonitor()
+    precondition(monitor.shouldClose([]))
+    precondition(!monitor.shouldClose([sample[0]]))
+    precondition(!monitor.shouldClose(sample))
+    precondition(!monitor.shouldClose(Array(sample.reversed())))
+    precondition(monitor.shouldClose([sample[1]]))
+    precondition(!monitor.shouldClose([sample[1]]))
+    precondition(monitor.shouldClose([sample[0]]))
+    precondition(monitor.shouldClose([]))
+    precondition(monitor.shouldClose([]))
+    precondition(!monitor.shouldClose(sample))
+    precondition(monitor.shouldClose([sample[0]]))
+    precondition(monitor.shouldClose(profiles("error")))
+    print("30 checks passed")
     exit(0)
+}
+
+if args == [args[0], "--check-any"] {
+    let count = profiles(listing() ?? "").filter { $0.active }.count
+    print("Active VPN count: \(count)")
+    exit(count > 0 ? 0 : 1)
 }
 
 if (args.count == 1 || args.dropFirst().first == "--menu") && getuid() != 0 {
