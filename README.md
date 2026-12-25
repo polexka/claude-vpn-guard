@@ -21,7 +21,7 @@ Claude VPN Guard sits in the macOS menu bar. Click the shield to see active VPNs
 | No active VPN, or the status check fails | The guard requests a quit on every check, including after a relaunch. |
 | Claude ignores a quit request | On the next poll, the guard requests forced termination of the same instance, even if a VPN has reconnected. |
 
-The guard polls `scutil --nc list` about once a second. Only supported profiles visible there count. Short drops between polls, stale “Connected” states, split routing and changes to your public IP can go undetected. Claude Code and browser tabs are outside its scope.
+The guard reads macOS SystemConfiguration directly and falls back to `scutil --nc list` if needed. It checks about once a second. Only supported profiles visible there count. Short drops between polls, stale “Connected” states, split routing and changes to your public IP can go undetected. Claude Code and browser tabs are outside its scope.
 
 ## Try it safely
 

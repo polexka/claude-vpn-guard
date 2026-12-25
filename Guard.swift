@@ -1,5 +1,37 @@
 import AppKit
 import Foundation
+import SystemConfiguration
+
+func systemProfiles() -> [Profile]? {
+    guard let prefs = SCPreferencesCreate(nil, "Claude VPN Guard" as CFString, nil),
+          let current = SCNetworkSetCopyCurrent(prefs),
+          let services = SCNetworkSetCopyServices(current) as? [SCNetworkService] else { return nil }
+    var result = [Profile]()
+    for service in services where SCNetworkServiceGetEnabled(service) {
+        guard let interface = SCNetworkServiceGetInterface(service),
+              let kind = SCNetworkInterfaceGetInterfaceType(interface) as String? else { continue }
+        let l2tp = kind == "PPP" && SCNetworkInterfaceGetInterface(interface).flatMap {
+            SCNetworkInterfaceGetInterfaceType($0) as String?
+        } == "L2TP"
+        guard kind == "VPN" || kind == "IPSec" || l2tp else { continue }
+        guard let key = SCNetworkServiceGetServiceID(service),
+              let id = UUID(uuidString: key as String),
+              let connection = SCNetworkConnectionCreateWithServiceID(nil, key, nil, nil) else { return nil }
+        let status = SCNetworkConnectionGetStatus(connection)
+        guard status != .invalid else { return nil }
+        result.append(Profile(id: id, name: (SCNetworkServiceGetName(service) as String?) ?? "VPN",
+                              active: status == .connected))
+    }
+    return result.isEmpty ? nil : result
+}
+
+// Never trust a cached connection. A failed native read gets an independent check.
+func readProfiles(native: () -> [Profile]? = systemProfiles,
+                  fallback: () -> String? = listing) -> [Profile] {
+    if let snapshot = native(), !snapshot.isEmpty { return snapshot }
+    return profiles(fallback() ?? "")
+}
+
 
 // Only an enabled VPN or L2TP service with this exact ID can authorize Claude.
 func connected(_ listing: String, _ id: UUID) -> Bool {
@@ -124,10 +156,10 @@ final class MenuGuard: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !busy else { return }
         busy = true
         DispatchQueue.global(qos: .utility).async {
-            let raw = listing()
+            let snapshot = readProfiles()
             DispatchQueue.main.async {
                 self.busy = false
-                self.entries = profiles(raw ?? "")
+                self.entries = snapshot
                 self.available = !self.entries.isEmpty
                 let close = self.monitor.shouldClose(self.entries)
                 self.render()
@@ -211,7 +243,14 @@ if args.count == 2 && args[1] == "--self-test" {
     precondition(localized("EN", "RU", languages: ["ru-RU"]) == "RU")
     precondition(localized("EN", "RU", languages: ["en-US"]) == "EN")
     precondition(localized("EN", "RU", languages: ["ja"]) == "EN")
-    print("33 checks passed")
+    let offline = Profile(id: id, name: "Offline", active: false)
+    precondition(readProfiles(native: { sample }, fallback: { fatalError() }) == sample)
+    precondition(readProfiles(native: { [offline] }, fallback: { row }) == [offline])
+    precondition(readProfiles(native: { nil }, fallback: { row }) == profiles(row))
+    precondition(readProfiles(native: { [] }, fallback: { row }) == profiles(row))
+    precondition(readProfiles(native: { nil }, fallback: { nil }).isEmpty)
+    precondition(readProfiles(native: { nil }, fallback: { "invalid" }).isEmpty)
+    print("39 checks passed")
     exit(0)
 }
 
@@ -236,8 +275,17 @@ if args.dropFirst().first == "--screenshots" {
     exit(0)
 }
 
+if args == [args[0], "--compare"] {
+    guard let snapshot = systemProfiles() else { print("Native check unavailable"); exit(2) }
+    let reference = profiles(listing() ?? "")
+    let same = Set(snapshot.map(\.id)) == Set(reference.map(\.id)) &&
+        Set(snapshot.filter(\.active).map(\.id)) == Set(reference.filter(\.active).map(\.id))
+    print("Native profiles: \(snapshot.count), connected: \(snapshot.filter(\.active).count), match: \(same)")
+    exit(same ? 0 : 1)
+}
+
 if args == [args[0], "--check-any"] {
-    let count = profiles(listing() ?? "").filter { $0.active }.count
+    let count = readProfiles().filter { $0.active }.count
     print("Active VPN count: \(count)")
     exit(count > 0 ? 0 : 1)
 }
